@@ -2,13 +2,17 @@ use super::*;
 use crate::cup::Laterality;
 use serde::{Deserialize, Serialize};
 mod archive;
-mod panel;
+mod export;
 mod highlight;
-use panel::{Step, Metric};
+pub(in crate::app) use export::Export;
+mod insight;
+mod markers;
+mod panel;
+use panel::{Metric, Step};
 
-const MINT: Color32 = Color32::from_rgb(75, 226, 207);
-const GOLD: Color32 = Color32::from_rgb(255, 197, 75);
-const PINK: Color32 = Color32::from_rgb(255, 121, 159);
+const MINT: Color32 = Color32::from_rgb(46, 183, 255);
+const GOLD: Color32 = Color32::from_rgb(255, 210, 48);
+const PINK: Color32 = Color32::from_rgb(255, 103, 88);
 type Point = [f32; 2];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,7 +45,7 @@ impl Part {
             Tibia => MINT,
             Hindfoot => GOLD,
             Bottom => PINK,
-            Width => Color32::LIGHT_BLUE,
+            Width => Color32::from_rgb(65, 229, 177),
         }
     }
 }
@@ -95,6 +99,8 @@ impl Basis {
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Card {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reviews: Vec<insight::Review>,
     side: Laterality,
     // True if the patient's right points to the right in the original card view.
     right_on_right: Option<bool>,
@@ -158,6 +164,9 @@ impl Card {
     }
     fn hindfoot(&self) -> Vec<Point> {
         let mut p = self.points[1].clone();
+        if self.replace_lower && self.points[3].len() != 2 {
+            return vec![];
+        }
         if self.replace_lower && p.len() == 4 && self.points[3].len() == 2 {
             p[2..].copy_from_slice(&self.points[3]);
         }
@@ -225,6 +234,9 @@ impl Card {
 }
 #[derive(Default)]
 pub(super) struct State {
+    pub(super) editor: markers::Editor,
+    insight: insight::Dashboard,
+    pub(super) sweep: Option<(usize, usize, usize, AKey, f64)>,
     step: Option<Step>,
     highlight: Option<Metric>,
     pub(super) ask_width: bool,
@@ -234,6 +246,8 @@ pub(super) struct State {
     pub(super) draft: Vec<Point>,
     pub(super) notice: String,
     sessions: Vec<tempfile::TempDir>,
+    views: HashMap<String, crate::hip::ViewState>,
+    pub(super) list_open: bool,
     patients: HashMap<String, archive::Patient>,
     sources: HashMap<PathBuf, String>,
 }
@@ -273,11 +287,6 @@ impl State {
                 continue;
             }
             let pos = |a: Point| screen(c.basis.raw(a));
-            let line = |a: Point, b: Point, color: Color32, w: f32| {
-                let pts = [pos(a), pos(b)];
-                p.line_segment(pts, Stroke::new(w + 1.5, Color32::from_black_alpha(155)));
-                p.line_segment(pts, Stroke::new(w, color));
-            };
             let label = |at: Point, text: String, color: Color32| {
                 shadow_text(
                     p,
@@ -289,64 +298,15 @@ impl State {
                 )
             };
             let results = c.results(spacing);
-            if let Some(metric) = self.highlight.filter(|_| focus == Some(i)) {
-                if highlight::draw(metric, c, &results, p, &pos) {
-                    continue;
-                }
-            }
-            let hindfoot = c.hindfoot();
-            for part in PARTS {
-                let points = if part == Hindfoot { &hindfoot } else { &c.points[part as usize] };
-                let color = part.color();
-                if let Some([a, b]) = axis(points) {
-                    for pair in points.chunks_exact(2) {
-                        line(pair[0], pair[1], color, 1.);
-                    }
-                    for q in [a, b] {
-                        p.circle_filled(pos(q), 3., Color32::WHITE);
-                    }
-                    let end;
-                    if part == Tibia {
-                        let y = c.points.iter().flatten().map(|p| p[1]).fold(b[1], f32::max);
-                        end = [a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]), y];
-                        if let Some(lat) = c.lateral() {
-                            let m = [
-                                a[0] - lat as f32 * (points[1][0] - points[0][0]) * 0.65,
-                                a[1],
-                            ];
-                            label(m, format!("{} · M", c.side.label()), color);
-                        }
-                    } else {
-                        end = [b[0] + 0.35 * (b[0] - a[0]), b[1] + 0.35 * (b[1] - a[1])];
-                        if let Some(angle) = results.angle_deg {
-                            label(a, format!("{angle:+.2}°"), color);
-                        }
-                    }
-                    line(a, end, color, 2.);
-                }
-                for &pt in points {
-                    p.circle(pos(pt), 4., color, Stroke::new(1.25_f32, Color32::BLACK));
-                }
-            }
-            if let (Some(q), Some(&bottom)) = (results.projection, c.points[2].first()) {
-                line(q, bottom, PINK, 2.5);
-                if let Some(mm) = results.moment_mm {
-                    label(bottom, format!("{mm:+.2} mm"), PINK);
-                }
-            }
-            if let Some([a, b]) = c.width() {
-                line(a, b, Width.color(), 1.6);
-                if let Some(q) = results.crossing {
-                    if let Some(lat) = c.lateral() {
-                        line(if lat > 0. { a } else { b }, q, Color32::WHITE, 2.);
-                    }
-                    p.circle_filled(pos(q), 3., Color32::WHITE);
-                    if let Some(r) = results.ratio {
-                        label(b, format!("HAR {r:.3}"), Width.color());
-                    }
-                }
+            let metric = self.highlight.filter(|_| focus == Some(i));
+            highlight::draw(p, highlight::marks(c, &results, metric, pos, 1.));
+            if metric == Some(Metric::Angle) {
+                highlight::angle_detail(p, c, &results, pos);
             }
             if focus == Some(i) {
+                if tool == Tool::HeelEdit {
+                    self.editor.draw(c, p, &pos);
+                }
                 if let Tool::Heel(part) = tool {
                     for (j, &q) in self.draft.iter().enumerate() {
                         p.circle(
@@ -364,13 +324,27 @@ impl State {
 }
 
 impl ViewerApp {
+    fn heel_spacing(&self, key: &AKey) -> Option<(f64, f64)> {
+        self.calibration
+            .spacing(key)
+            .or_else(|| match self.dec.peek(&key.0) {
+                Some(Entry::Ready(img)) => img.pixel_spacing,
+                _ => None,
+            })
+            .or_else(|| {
+                let v = &self.views[self.active];
+                let i = v.stack.iter().position(|x| x == key)?;
+                v.geoms.get(i)?.as_ref().map(|g| (g.row_sp, g.col_sp))
+            })
+    }
     pub(super) fn check_heel_target(&mut self) {
-        if matches!(self.tool, Tool::Heel(_))
+        if matches!(self.tool, Tool::Heel(_) | Tool::HeelEdit)
             && (self.hip.panel != Some(WorkPanel::Heel)
                 || self.nav.timeline
                 || self
                     .current_akey(self.active)
-                    .and_then(|k| self.heel.selected(&k))
+                    .and_then(|k| self.heel.cards.get(&k)?.get(self.heel.selected(&k)?))
+                    .filter(|c| c.basis == Basis::of(&self.views[self.active]))
                     .is_none())
         {
             self.set_tool(Tool::Select);
@@ -383,13 +357,50 @@ impl ViewerApp {
         let Some(c) = self.heel.cards.get_mut(k).and_then(|v| v.get_mut(i)) else {
             return;
         };
-        self.heel.draft.push(c.basis.point(p));
+        self.heel.highlight = None;
+        if c.basis != Basis::of(&self.views[self.active]) {
+            return;
+        }
+        let point = c.basis.point(p);
+        let taken = &self.heel.draft;
+        if taken
+            .iter()
+            .any(|q| Pos2::from(*q).distance(Pos2::from(point)) < 0.01)
+        {
+            self.heel.notice = tr!(
+                "같은 점을 두 번 찍었습니다. 다른 위치를 선택하세요.",
+                "Duplicate point. Choose a different position."
+            )
+            .into();
+            return;
+        }
+        if taken.len() >= 2 && point[1] <= taken[0][1].max(taken[1][1]) + 0.001 {
+            self.heel.notice = tr!(
+                "위쪽 두 점보다 아래에 있는 경계를 찍으세요.",
+                "Choose a point below both upper markers."
+            )
+            .into();
+            return;
+        }
+        if taken.len() % 2 == 1 && (taken.last().unwrap()[0] - point[0]).abs() < 0.001 {
+            self.heel.notice = tr!(
+                "반대편 경계를 찍어 폭을 지정하세요.",
+                "Click the opposite edge to define the width."
+            )
+            .into();
+            return;
+        }
+        self.heel.draft.push(point);
         self.heel.notice.clear();
         if self.heel.draft.len() == part.count() {
             if let Some(points) = ordered(part, self.heel.draft.clone()) {
                 if part == Width && self.heel.replace_next && !valid_lower(&c.points[1], &points) {
                     self.heel.draft.pop();
-                    self.heel.notice = tr!("최대폭 두 점은 위쪽 두 점보다 아래에 있어야 합니다.", "Both endpoints must be below the upper pair.").into();
+                    self.heel.notice = tr!(
+                        "최대폭 두 점은 위쪽 두 점보다 아래에 있어야 합니다.",
+                        "Both endpoints must be below the upper pair."
+                    )
+                    .into();
                     return;
                 }
                 if part == Width {
@@ -420,6 +431,19 @@ impl ViewerApp {
         self.views[self.active].playing = false;
         let cards = self.heel.cards.entry(k.clone()).or_default();
         let basis = Basis::of(&self.views[self.active]);
+        if let Some(i) = cards
+            .iter()
+            .position(|c| c.points.iter().all(Vec::is_empty))
+        {
+            self.heel.focus = Some((k, i));
+            self.heel.step = Some(cards[i].resume_step());
+            self.heel.notice = tr!(
+                "진행 중인 빈 카드에서 계속하세요.",
+                "Continue the empty card."
+            )
+            .into();
+            return;
+        }
         self.heel.focus = Some((k, cards.len()));
         self.heel.step = Some(Step::Side);
         self.heel.highlight = None;
@@ -432,13 +456,15 @@ impl ViewerApp {
         self.heel.notice.clear();
     }
 }
-fn valid_lower(axis:&[Point],width:&[Point])->bool{
-    axis.len()==4 && width.len()==2 && axis[0][1].max(axis[1][1])+0.001 < width[0][1].min(width[1][1])
+fn valid_lower(axis: &[Point], width: &[Point]) -> bool {
+    axis.len() == 4
+        && width.len() == 2
+        && axis[0][1].max(axis[1][1]) + 0.001 < width[0][1].min(width[1][1])
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn sample() -> Card {
+    pub(super) fn sample() -> Card {
         Card {
             side: Laterality::Rt,
             right_on_right: Some(true),

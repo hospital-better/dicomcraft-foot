@@ -380,6 +380,18 @@ impl ViewerApp {
         self.ribbon_tab = t;
     }
     fn file_menu(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        ui.menu_button("HIP · Cup",|ui|{
+            if ui.button(tr!("HIP 파일 열기…","Open HIP…")).clicked(){
+                ui.close_menu();
+                if let Some(paths)=rfd::FileDialog::new().add_filter("HIP",&["hip"]).pick_files(){self.hip.open(paths);}
+            }
+            ui.add_enabled_ui(!self.hip.files.is_empty() && self.hip.idle(),|ui|{
+                if ui.button(tr!("HIP 목록","HIP review")).clicked(){self.hip.review=true;ui.close_menu();}
+                if ui.button("CSV").clicked(){self.hip.export();ui.close_menu();}
+                if ui.button("XLSX").clicked(){self.hip.export_xlsx();ui.close_menu();}
+                if ui.button("JPG").clicked(){self.hip.export_jpg();ui.close_menu();}
+            });
+        });
         if ui.button(tr!("FOOT 열기…", "Open FOOT…")).clicked() {
             ui.close_menu();
             self.pick_foot(ctx);
@@ -465,78 +477,18 @@ impl ViewerApp {
     // 홈
     // --------------------------------------------------------------------------------------
     fn ribbon_home(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        group(ui, "HIP", |ui| {
-            if big_ex(
-                ui,
-                "HIP",
-                tr!("HIP 파일 열기", "Open HIP"),
-                self.hip.review,
-                self.hip.idle(),
-                tr!("여러 HIP 파일을 함께 엽니다.", "Open one or more HIP files"),
-            )
-            .clicked()
-            {
-                if let Some(paths) = rfd::FileDialog::new().add_filter("HIP", &["hip"]).pick_files() {
-                    self.hip.open(paths);
-                }
+        group(ui,"Foot",|ui|{
+            if big(ui,"FOOT",tr!("Foot 파일 열기","Open FOOT"),false,tr!("여러 FOOT 파일 열기","Open one or more FOOT files")).clicked(){self.pick_foot(ctx);}
+            let ready=self.has_heel_results();
+            for (format,icon,label) in [
+                (heel::Export::Csv,"CSV",tr!("측정값 내보내기","Export values")),
+                (heel::Export::Excel,"XLSX",tr!("엑셀 보고서","Excel report")),
+                (heel::Export::Jpeg,"JPG",tr!("사진 내보내기","Export JPGs")),
+                (heel::Export::Tiff,"TIFF",tr!("논문용 그림","Figures")),
+            ]{
+                if big_ex(ui,icon,label,false,ready,tr!("열린 Heel 측정 카드 전체 내보내기","Export all open Heel cards")).clicked(){self.export_heel(format);}
             }
-            if big_ex(
-                ui,
-                "CSV",
-                tr!("측정값 일괄 내보내기", "Export CSV"),
-                false,
-                !self.hip.files.is_empty() && self.hip.idle(),
-                tr!(
-                    "열린 HIP 파일을 Excel용 CSV로 저장합니다.",
-                    "Export open HIP files to CSV for Excel"
-                ),
-            )
-            .clicked()
-            {
-                self.hip.export();
-            }
-            if big_ex(
-                ui,
-                "XLSX",
-                tr!("XLSX 일괄 내보내기", "Export XLSX"),
-                false,
-                !self.hip.files.is_empty() && self.hip.idle(),
-                tr!(
-                    "전체 HIP의 환자정보와 측정 사진을 엑셀에 저장합니다.",
-                    "Export all patient data and measurement images to Excel."
-                ),
-            )
-            .clicked()
-            {
-                self.hip.export_xlsx();
-            }
-            if big_ex(
-                ui,
-                "JPG",
-                tr!("JPG 일괄 내보내기", "Export JPGs"),
-                false,
-                !self.hip.files.is_empty() && self.hip.idle(),
-                tr!(
-                    "열린 HIP 전체의 카드별 JPG와 CSV를 폴더에 저장합니다.",
-                    "Export all card JPGs and matching CSV to a folder"
-                ),
-            )
-            .clicked()
-            {
-                self.hip.export_jpg();
-            }
-            if !self.hip.files.is_empty()
-                && big(
-                    ui,
-                    "▤",
-                    &trf!("목록 {}", "List {}", self.hip.files.len()),
-                    self.hip.review,
-                    tr!("HIP 검토 화면 전환", "Toggle HIP review"),
-                )
-                .clicked()
-            {
-                self.hip.review = !self.hip.review;
-            }
+            if big_ex(ui,"▤",tr!("결과 목록","Results"),self.heel.list_open,ready,tr!("FOOT 카드 목록","Review FOOT cards")).clicked(){self.heel.list_open=!self.heel.list_open;}
         });
         if self.hip.review {
             group(ui, tr!("검토", "Review"), |ui| {
@@ -1107,5 +1059,6 @@ fn only_viewer_tabs_are_restored() {
     for tab in RibbonTab::ALL {
         assert_eq!(RibbonTab::from_u8(tab.to_u8()), tab);
     }
+    assert_eq!(RibbonTab::from_u8(4), RibbonTab::Home); // retired Insight tab
     assert_eq!(RibbonTab::from_u8(14), RibbonTab::Home);
 }

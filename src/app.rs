@@ -59,6 +59,7 @@ pub const PRESETS: &[(&str, f64, f64)] = &[
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tool {
     Heel(heel::Part),
+    HeelEdit,
     Calibrate,
     Cup(Kind),
     CupPair,
@@ -835,6 +836,7 @@ impl ViewerApp {
 
     fn set_tool(&mut self, t: Tool) {
         self.heel.draft.clear();
+        self.heel.editor=Default::default();
         self.heel.ask_width = false;
         self.calibration.prompt = self.calibration_target(t).map(|key| (key, t));
         self.calibration.pending = None;
@@ -1006,6 +1008,10 @@ impl ViewerApp {
             let on = !self.nav.timeline;
             self.nav_set_timeline(on);
         }
+        if (del || undo) && self.tool==Tool::HeelEdit {
+            if undo { self.undo_heel_marker(); }
+            return;
+        }
         if (del || undo) && matches!(self.tool, Tool::Heel(_)) {
             self.heel.draft.pop();
             return;
@@ -1062,7 +1068,7 @@ impl ViewerApp {
             }
         }
         if esc {
-            if matches!(self.tool, Tool::Heel(_) | Tool::Calibrate | Tool::Cup(_) | Tool::CupPair | Tool::CupEdit) {
+            if matches!(self.tool, Tool::HeelEdit | Tool::Heel(_) | Tool::Calibrate | Tool::Cup(_) | Tool::CupPair | Tool::CupEdit) {
                 self.clear_cup_notice();
                 self.set_tool(Tool::Select);
             }
@@ -1155,9 +1161,8 @@ impl ViewerApp {
         let resp = ui.interact(rect, id, Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::BLACK);
-        let is_active = vi == self.active;
         if resp.clicked() || resp.drag_started() || resp.secondary_clicked() {
-            if self.active != vi && matches!(self.tool, Tool::Heel(_) | Tool::Calibrate | Tool::Cup(_) | Tool::CupPair | Tool::CupEdit) {
+            if self.active != vi && matches!(self.tool, Tool::HeelEdit | Tool::Heel(_) | Tool::Calibrate | Tool::Cup(_) | Tool::CupPair | Tool::CupEdit) {
                 self.set_tool(Tool::Select);
             }
             self.active = vi;
@@ -1184,7 +1189,6 @@ impl ViewerApp {
                 FontId::proportional(15.0),
                 Color32::GRAY,
             );
-            draw_border(&painter, rect, is_active);
             return;
         };
 
@@ -1220,7 +1224,6 @@ impl ViewerApp {
                     self.draw_image(ui, vi, rect, &prev, &resp, false);
                 }
                 self.draw_overlay(&painter, vi, rect, None);
-                draw_border(&painter, rect, is_active);
                 self.scroll_input(ui, vi, &resp);
                 return;
             }
@@ -1228,7 +1231,6 @@ impl ViewerApp {
                 self.views[vi].last_image = None;
                 self.error_card(ui, vi, rect, &key, &reason);
                 self.draw_overlay(&painter, vi, rect, None);
-                draw_border(&painter, rect, is_active);
                 self.scroll_input(ui, vi, &resp);
                 return;
             }
@@ -1293,7 +1295,7 @@ impl ViewerApp {
                 self.views[vi].zoom_at(rect, anchor, factor);
             }
         }
-        if secondary || (primary && self.tool == Tool::WindowLevel) {
+        if (secondary && self.tool!=Tool::HeelEdit) || (primary && self.tool == Tool::WindowLevel) {
             w = (w + delta.x as f64 * wl_speed).max(1.0);
             c += delta.y as f64 * wl_speed;
             if delta != Vec2::ZERO {
@@ -1499,7 +1501,9 @@ impl ViewerApp {
                 );
             }
         }
-        if let Tool::Heel(part) = self.tool {
+        if self.tool==Tool::HeelEdit {
+            if self.active==vi && self.show_annots {self.edit_heel_marker(&akey,&resp,img_rect,dims,ptr_img);}
+        } else if let Tool::Heel(part) = self.tool {
             if self.active == vi {
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
@@ -2075,7 +2079,7 @@ impl ViewerApp {
         }
 
         // right-click menu (a right-drag still changes W/L)
-        if !editing && !removed_point {
+        if !editing && !removed_point && self.tool!=Tool::HeelEdit {
             let menu_resp = resp.clone();
             menu_resp.context_menu(|ui| {
                 ui.set_min_width(220.0);
@@ -2182,7 +2186,6 @@ impl ViewerApp {
             let r = ui.interact(badge, egui::Id::new(("badge", vi)), Sense::hover());
             r.on_hover_text(img.notes.join("\n"));
         }
-        draw_border(&painter, rect, is_active);
     }
 
     fn text_prompt_window(&mut self, ctx: &egui::Context) {
@@ -2597,6 +2600,116 @@ fn screenshot_mode_off(app: &ViewerApp) -> bool {
     app.screenshot.is_none()
 }
 
+// Four filled strips give an even, fully inset border on fractional-DPI displays.
+fn draw_heel_frame(p: &egui::Painter, rect: Rect, progress: Option<f32>) {
+    let width = 6.0_f32.min(rect.width() * 0.2).min(rect.height() * 0.2);
+    if width <= 0.0 {
+        return;
+    }
+    let corners = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()];
+    for (size, color) in [(width + 1.5, Color32::BLACK), (width, Color32::YELLOW)] {
+        for edge in corners.windows(2) {
+            let (a, b) = (edge[0], edge[1]);
+            let dir = (b - a).normalized();
+            let inward = Vec2::new(-dir.y, dir.x) * size;
+            p.rect_filled(Rect::from_two_pos(a, b + inward), 0.0, color);
+        }
+    }
+    let Some(t) = progress else { return };
+    let track = rect.shrink(width * 0.5);
+    let length = 2.0 * (track.width() + track.height());
+    let head = t * length;
+    let tail = length * 0.24;
+    let fade = ((1.0 - t) * 14.0).min(1.0);
+    // A finite trail starts at the top left. It never wraps onto the next lap.
+    let mut end = heel_track(track, head);
+    for i in 1..=96 {
+        let f = i as f32 / 96.0;
+        let distance = (head - tail * f).max(0.0);
+        let start = heel_track(track, distance);
+        let strength = (1.0 - f) * fade;
+        let glow = Color32::from_rgba_unmultiplied(255, 155, 0, (100.0 * strength) as u8);
+        p.line_segment([start, end], Stroke::new(width + 9.0 * strength, glow));
+        let gold = Color32::from_rgba_unmultiplied(255, 158, 0, (255.0 * strength.sqrt()) as u8);
+        p.line_segment([start, end], Stroke::new(width + 2.0, gold));
+        if f < 0.44 {
+            let white = Color32::from_white_alpha((255.0 * (1.0 - f / 0.44) * fade) as u8);
+            p.line_segment([start, end], Stroke::new(width * 0.68, white));
+        }
+        if distance == 0.0 { break; }
+        end = start;
+    }
+    let at = heel_track(track, head);
+    p.circle_filled(at, 12.0 * fade, Color32::from_rgba_unmultiplied(255, 183, 0, 100));
+    p.circle_filled(at, 7.0 * fade, Color32::from_rgb(255, 192, 0));
+    p.circle_filled(at, 4.7 * fade, Color32::WHITE);
+}
+
+fn heel_track(r: Rect, distance: f32) -> Pos2 {
+    let (w, h) = (r.width(), r.height());
+    if distance <= w {
+        r.left_top() + Vec2::new(distance, 0.0)
+    } else if distance <= w + h {
+        r.right_top() + Vec2::new(0.0, distance - w)
+    } else if distance <= w * 2.0 + h {
+        r.right_bottom() - Vec2::new(distance - w - h, 0.0)
+    } else {
+        r.left_bottom() - Vec2::new(0.0, (distance - w * 2.0 - h).min(h))
+    }
+}
+
+#[test]
+fn new_heel_button_starts_light_on_selected_pane_only() {
+    use egui::{Event, Shape as UiShape};
+    let ctx = egui::Context::default();
+    let mut app = ViewerApp::new(ctx.clone(), None, vec![], None, (2, 2), 0);
+    app.toggle_heel();
+    let key = app.current_akey(0).unwrap();
+    let start = std::time::Instant::now();
+    while !matches!(app.dec.get(&key.0, true), Entry::Ready(_)) {
+        assert!(start.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    app.views[3].stack = vec![key.clone()];
+    app.views[3].index = 0;
+    app.active = 3;
+    let mut frame = |events| {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(360., 800.))),
+            events,
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.heel_panel(ui));
+        })
+    };
+    frame(vec![]);
+    let output = frame(vec![]);
+    let pos = output.shapes.iter().find_map(|s| match &s.shape {
+        UiShape::Text(t) if t.galley.text().contains(tr!("새 측정", "New")) => Some(t.pos + t.galley.size() * 0.5),
+        _ => None,
+    }).expect("new measurement button");
+    for pressed in [true, false] {
+        frame(vec![Event::PointerMoved(pos), Event::PointerButton {
+            pos, button: PointerButton::Primary, pressed, modifiers: Default::default(),
+        }]);
+    }
+    let (pane, rows, cols, target, _) = app.heel.sweep.unwrap();
+    assert_eq!((pane, rows, cols), (3, 2, 2));
+    assert_eq!(target, key);
+}
+
+#[test]
+fn heel_light_follows_one_clockwise_lap() {
+    for (w, h) in [(330.0, 720.0), (670.0, 350.0), (336.0, 359.0)] {
+        let r = Rect::from_min_size(Pos2::new(352., 118.), Vec2::new(w, h));
+        for (d, expected) in [(0., r.left_top()), (w, r.right_top()), (w+h, r.right_bottom()),
+            (2.*w+h, r.left_bottom()), (2.*(w+h), r.left_top())] {
+            assert_eq!(heel_track(r, d), expected);
+        }
+    }
+}
+
 fn draw_border(p: &egui::Painter, rect: Rect, active: bool) {
     let c = if active {
         Color32::from_rgb(70, 150, 240)
@@ -2932,6 +3045,7 @@ impl eframe::App for ViewerApp {
             .frame(egui::Frame::none().fill(Color32::BLACK))
             .show(ctx, |ui| {
                 if self.nav.timeline {
+                    self.heel.sweep = None;
                     self.timeline_view(ui);
                     return;
                 }
@@ -2939,20 +3053,47 @@ impl eframe::App for ViewerApp {
                 let gap = 2.0;
                 let cw = (full.width() - gap * (self.cols as f32 - 1.0)) / self.cols as f32;
                 let rh = (full.height() - gap * (self.rows as f32 - 1.0)) / self.rows as f32;
-                for r in 0..self.rows {
-                    for c in 0..self.cols {
-                        let vi = r * self.cols + c;
-                        let rect = Rect::from_min_size(
-                            Pos2::new(full.left() + c as f32 * (cw + gap), full.top() + r as f32 * (rh + gap)),
-                            Vec2::new(cw, rh),
-                        );
-                        self.view_pane(ui, vi, rect);
+                let cols = self.cols;
+                let count = self.rows * cols;
+                let pane_rect = |vi: usize| Rect::from_min_size(
+                    Pos2::new(full.left() + (vi % cols) as f32 * (cw + gap), full.top() + (vi / cols) as f32 * (rh + gap)),
+                    Vec2::new(cw, rh),
+                );
+                for vi in 0..count {
+                    self.view_pane(ui, vi, pane_rect(vi));
+                }
+                // A click or zoom in a later pane can change the active view in this frame.
+                let heel_grid = count > 1 && self.hip.panel == Some(WorkPanel::Heel);
+                if !heel_grid {
+                    self.heel.sweep = None;
+                }
+                for vi in 0..count {
+                    let rect = pane_rect(vi);
+                    let painter = ui.painter_at(rect);
+                    if heel_grid && vi == self.active {
+                        let progress = self.heel.sweep.as_ref().and_then(|(pane, rows, cols, key, start)| {
+                            if (*pane, *rows, *cols) != (vi, self.rows, self.cols) || self.views[vi].current() != Some(key) {
+                                return None;
+                            }
+                            let t = ((ui.input(|i| i.time) - start) / 1.45) as f32;
+                            (t < 1.0).then_some(t.clamp(0.0, 1.0))
+                        });
+                        draw_heel_frame(&painter, rect, progress);
+                        if progress.is_some() {
+                            ctx.request_repaint();
+                        } else {
+                            self.heel.sweep = None;
+                        }
+                    } else {
+                        draw_border(&painter, rect, vi == self.active);
                     }
                 }
             });
 
         self.calibration_dialog(ctx);
         self.heel_width_dialog(ctx);
+        self.heel_list(ctx);
+        self.insight_window(ctx);
 
         // MicroDicom-style synchronisation of windowing and zoom between panes
         let a = self.active;

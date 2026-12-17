@@ -54,7 +54,7 @@ pub(crate) fn read_header(path: &Path) -> LoadResult<Header> {
     })
 }
 
-pub(super) fn decode(path: &Path) -> LoadResult<Image> {
+pub(crate) fn decode(path: &Path) -> LoadResult<Image> {
     if !is_jpeg(path) {
         return dicom_load::decode_file(path);
     }

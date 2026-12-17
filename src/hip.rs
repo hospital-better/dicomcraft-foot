@@ -224,7 +224,7 @@ fn png(img: &RgbImage) -> Result<Vec<u8>, String> {
     img.write_to(&mut out, image::ImageFormat::Png).map_err(|e| e.to_string())?;
     Ok(out.into_inner())
 }
-fn dot(img: &mut RgbImage, p: Pos2, r: i32, col: [u8; 3]) {
+pub(crate) fn dot(img: &mut RgbImage, p: Pos2, r: i32, col: [u8; 3]) {
     let (x, y) = (p.x.round() as i32, p.y.round() as i32);
     for j in -r..=r {
         for i in -r..=r {
@@ -242,7 +242,7 @@ fn line(img: &mut RgbImage, a: Pos2, b: Pos2, col: [u8; 3]) {
         dot(img, a.lerp(b, i as f32 / n as f32), 3, col);
     }
 }
-fn text(img: &mut RgbImage, font: &FontRef, p: Pos2, s: &str, size: f32) {
+pub(crate) fn text(img: &mut RgbImage, font: &FontRef, p: Pos2, s: &str, size: f32) {
     let scale = PxScale::from(size);
     let mut x = p.x;
     for ch in s.chars() {
@@ -396,7 +396,7 @@ fn labelled(full: &RgbImage, card: &Card) -> Result<RgbImage, String> {
     );
     Ok(out)
 }
-fn jpg(img: &RgbImage) -> Result<Vec<u8>, String> {
+pub(crate) fn jpg(img: &RgbImage) -> Result<Vec<u8>, String> {
     let mut bytes = vec![];
     let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 98);
     encoder.set_pixel_density(image::codecs::jpeg::PixelDensity::dpi(300));

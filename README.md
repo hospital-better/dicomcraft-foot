@@ -10,6 +10,8 @@ Orient the heel down, then choose **Foot → Heel → New**. Use a separate card
 
 For both the tibia and hindfoot, mark the two upper and two lower cortical boundaries. The axes connect pair midpoints. Mark the lowest calcaneal point for the signed perpendicular distance. The lower hindfoot pair estimates the ratio until you mark the two ends of the greatest calcaneal width. Positive angles and distances indicate valgus, negative values indicate varus. The ratio uses a separate directed convention. See [definitions and archive format](FOOT-FORMAT.md).
 
+Select a result card to show its image or a metric to highlight its geometry. When marking maximum width, choose whether to also replace the lower axis pair. In **Edit markers**, drag to move, right-click to delete, click an empty location to replace, or press Ctrl+Z to undo.
+
 Choose **Save FOOT** to preserve the series, measurements, calibration and notes. Reopen the archive to continue editing. Both filenames and archives may contain identifiable patient information. This software has not been clinically validated.
 
 ## Open and calibrate a JPEG

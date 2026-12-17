@@ -4,12 +4,12 @@ use std::{io::Read, path::Path};
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct Patient {
-    name: String,
-    id: String,
-    birth: String,
-    age: String,
-    sex: String,
-    date: String,
+    pub(super) name: String,
+    pub(super) id: String,
+    pub(super) birth: String,
+    pub(super) age: String,
+    pub(super) sex: String,
+    pub(super) date: String,
 }
 impl Patient {
     fn from_header(h: &Header) -> Self {
@@ -111,14 +111,16 @@ fn suggested_foot_name_starts_with_patient() {
 }
 impl ViewerApp {
     pub(in crate::app) fn pick_foot(&mut self, ctx: &egui::Context) {
-        if let Some(path) = rfd::FileDialog::new()
+        if let Some(paths) = rfd::FileDialog::new()
             .add_filter("DICOMcraft Foot", &["foot"])
-            .pick_file()
+            .pick_files()
         {
-            self.open_paths(vec![path], ctx);
+            let many = paths.len() > 1;
+            self.open_paths(paths, ctx);
+            self.heel.list_open = many;
         }
     }
-    fn patient(&self, uid: &str, k: &AKey) -> Patient {
+    pub(super) fn patient(&self, uid: &str, k: &AKey) -> Patient {
         if let Some(p) = self.heel.patients.get(uid) {
             return p.clone();
         }
@@ -259,6 +261,15 @@ impl ViewerApp {
                         i + 1
                     ));
                 }
+                if PARTS.iter().any(|&p| {
+                    !c.points[p as usize].is_empty() && c.points[p as usize].len() != p.count()
+                }) {
+                    return Err(trf!(
+                        "영상 {} · 삭제한 마커를 보충하거나 해당 단계를 다시 진행하세요.",
+                        "Image {} · Replace missing markers or repeat the step.",
+                        i + 1
+                    ));
+                }
                 if c.points.iter().all(Vec::is_empty) {
                     return Err(tr!(
                         "빈 카드를 측정하거나 삭제하세요.",
@@ -377,7 +388,10 @@ impl ViewerApp {
         }
         for (i, c, _) in &data.cards {
             let &(w, h, _) = dimensions.get(*i).ok_or(bad)?;
-            if c.basis.turn > 3 || c.lateral().is_none() || (c.replace_lower && !valid_lower(&c.points[1],&c.points[3])) {
+            if c.basis.turn > 3
+                || c.lateral().is_none()
+                || (c.replace_lower && !valid_lower(&c.points[1], &c.points[3]))
+            {
                 return Err(bad.into());
             }
             for part in PARTS {
@@ -397,6 +411,7 @@ impl ViewerApp {
             self.heel.sources.insert(h.path.clone(), src.name);
             self.lib.insert(h);
         }
+        self.heel.views.insert(uid.clone(), state.clone());
         self.heel.sessions.push(dir);
         self.heel.patients.insert(uid.clone(), data.patient);
         let series = self.find_series(&uid).ok_or(bad)?;

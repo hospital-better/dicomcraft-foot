@@ -27,3 +27,10 @@ A FOOT file is a ZIP32 archive using the HIP ZIP codec. The limit is 256 MiB eac
 - Each card entry is a tuple of frame index, editable card and derived results. The card holds side, patient-right direction, view basis, creation timestamp, note and four landmark arrays in tibia, hindfoot, lowest point, maximum width order. The basis applies quarter turns and reflections about the origin without translation. Results are recalculated on display. Null results are unavailable.
 - Scales are pairs of frame index and millimetres per pixel. DICOM spacing comes from the source. The filename includes patient name or source stem, ID, birth date, age, sex, acquisition date, sides, image and card counts, and save time. Missing fields use NA.
 
+
+- The optional card flag `replace_lower` defaults to false. A complete maximum-width pair always takes priority for HAR. When the flag is true the same pair also replaces the lower hindfoot landmarks for HAA. Both original and replacement pairs are retained.
+
+[좌우 발 비교와 추적을 위한 온톨로지 사용법](FOOT-ONTOLOGY.md)
+
+- Optional `reviews` on each card is ordered by confirmation. Each review stores a stable card ID, UTC confirmation time, formula version, code-based patient/visit link, protocol, load, reader, role, event and outcome notes, side and direction, basis, landmark snapshot, lower-axis method, row/column scale and results. Older files open without reviews. Older applications may drop this field when saving.
+- The latest review must match the current landmarks and scale to participate. Insight recomputes comparison values from the open cards. History is local to the file and is not a signed audit log.
